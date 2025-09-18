@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NFL Play Scatterplot</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 30px; }
+    #controls { margin-bottom: 20px; }
+    #scatterplot { border: 1px solid #ccc; background: #f9f9f9; }
+    #headshot {
+      margin-top: 20px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+    #headshot img { border-radius: 8px; border: 1px solid #aaa; max-width: 100px; }
+    #headshot span { font-weight: bold; }
+  </style>
+</head>
+<body>
+  <h1>NFL Play Scatterplot</h1>
+  <div id="controls">
+    <label for="week">Select Week: </label>
+    <select id="week"></select>
+  </div>
+  <canvas id="scatterplot" width="800" height="500"></canvas>
+  <div id="headshot" style="display:none;"></div>
+  <script>
+    let stats = [];
+    let filtered = [];
+    let points = [];
+    const canvas = document.getElementById('scatterplot');
+    const ctx = canvas.getContext('2d');
+    const weekSelect = document.getElementById('week');
+    const headshotDiv = document.getElementById('headshot');
+
+    // Load stats.csv, parse, and filter
+    fetch('stats.csv')
+      .then(r => {
+        if (!r.ok) throw new Error('Failed to load stats.csv: ' + r.status);
+        return r.text();
+      })
+      .then(csv => {
+        stats = parseCSV(csv).filter(row => (row.rusher_player_name || row.receiver_player_name));
+        if (!stats.length) {
+          alert('No plays with rusher or receiver names found in stats.csv!');
+        }
+        setupWeekDropdown();
+        weekSelect.value = '1';
+        updatePlot();
+      })
+      .catch(err => {
+        alert('Error loading stats.csv: ' + err);
+        console.error(err);
+      });
+
+    // Simple CSV parser for this file
+    function parseCSV(csv) {
+      const lines = csv.split(/\r?\n/).filter(Boolean);
+      const headers = lines[0].split(',');
+      return lines.slice(1).map(line => {
+        // Handle quoted fields (headshot URLs)
+        let values = [], cur = '', inQuotes = false;
+        for (let i = 0; i < line.length; i++) {
+          const c = line[i];
+          if (c === '"') inQuotes = !inQuotes;
+          else if (c === ',' && !inQuotes) { values.push(cur); cur = ''; }
+          else cur += c;
+        }
+        values.push(cur);
+        let obj = {};
+        headers.forEach((h, i) => {
+          let v = values[i];
+          if (v === 'NULL') v = null;
+          if (h === 'week') v = Number(v);
+          if (h === 'total_yards') v = v === null ? null : Number(v);
+          if (h === 'qtr') v = v === null ? null : Number(v);
+          obj[h] = v;
+        });
+        return obj;
+      });
+    }
+
+    function setupWeekDropdown() {
+      for (let i = 1; i <= 18; i++) {
+        const opt = document.createElement('option');
+        opt.value = i;
+        opt.textContent = 'Week ' + i;
+        weekSelect.appendChild(opt);
+      }
+      weekSelect.addEventListener('change', updatePlot);
+    }
+
+    function parseTime(t) {
+      // t is MM:SS, return seconds in quarter
+      if (!t || typeof t !== 'string') return 0;
+      const [m, s] = t.split(':').map(Number);
+      return m * 60 + s;
+    }
+
+    function getGameSeconds(qtr, time) {
+      // NFL: 15 min quarters, qtr 1-4, OT = 5th
+      const quarterLength = 15 * 60;
+      let q = Math.floor(qtr);
+      let t = parseTime(time);
+      // Time is time remaining in quarter, so game seconds = (q-1)*quarterLength + (quarterLength - t)
+      return (q-1)*quarterLength + (quarterLength - t);
+    }
+
+    function updatePlot() {
+      const week = Number(weekSelect.value);
+      filtered = stats.filter(row => row.week === week);
+      drawScatterplot();
+      headshotDiv.style.display = 'none';
+    }
+
+    function drawScatterplot() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      // Axes
+      ctx.strokeStyle = '#333';
+      ctx.beginPath();
+      ctx.moveTo(60, 20);
+      ctx.lineTo(60, 470);
+      ctx.lineTo(780, 470);
+      ctx.stroke();
+      // Axis numbers (x: time, y: yards)
+      ctx.font = '12px sans-serif';
+      ctx.fillStyle = '#444';
+      // X axis: label every 10 min (600s)
+      for (let t = 0; t <= 60*60; t += 600) {
+        const px = 60 + (t / 3600) * 720;
+        ctx.fillText((t/60).toFixed(0) + 'm', px-10, 485);
+        ctx.beginPath();
+        ctx.moveTo(px, 470);
+        ctx.lineTo(px, 475);
+        ctx.stroke();
+      }
+      // Y axis: 5 ticks
+      if (!filtered.length) return;
+      let minY = Math.min(...filtered.map(r => r.total_yards)), maxY = Math.max(...filtered.map(r => r.total_yards));
+      if (minY === maxY) { minY -= 1; maxY += 1; }
+      for (let i = 0; i <= 5; i++) {
+        const yv = minY + (maxY-minY)*i/5;
+        const py = 470 - ((yv - minY) / (maxY - minY)) * 420;
+        ctx.fillText(yv.toFixed(0), 25, py+4);
+        ctx.beginPath();
+        ctx.moveTo(60, py);
+        ctx.lineTo(55, py);
+        ctx.stroke();
+      }
+      // Labels
+      ctx.font = '14px sans-serif';
+      ctx.fillStyle = '#222';
+      ctx.fillText('Time in Game (minutes)', 340, 495);
+      ctx.save();
+      ctx.translate(20, 300);
+      ctx.rotate(-Math.PI/2);
+      ctx.fillText('Yards Gained', 0, 0);
+      ctx.restore();
+      // Data
+      const minX = 0, maxX = 60*60; // 4 quarters
+      points = [];
+      filtered.forEach(row => {
+        const x = getGameSeconds(row.qtr, row.time);
+        const y = row.total_yards;
+        // Scale
+        const px = 60 + (x / maxX) * (720);
+        const py = 470 - ((y - minY) / (maxY - minY)) * 420;
+        ctx.beginPath();
+        ctx.arc(px, py, 6, 0, 2*Math.PI);
+        // Color: run=blue, pass=green
+        let isRun = row.rusher_player_name && !row.receiver_player_name;
+        let isPass = row.receiver_player_name && !row.rusher_player_name;
+        ctx.fillStyle = isRun ? '#1976d2' : (isPass ? '#43a047' : '#ff9800');
+        ctx.globalAlpha = 0.7;
+        ctx.fill();
+        ctx.globalAlpha = 1.0;
+        points.push({px, py, row});
+      });
+    }
+
+    canvas.addEventListener('click', function(e) {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      for (const pt of points) {
+        const dx = pt.px - mx, dy = pt.py - my;
+        if (dx*dx + dy*dy < 10*10) {
+          showHeadshot(pt.row);
+          return;
+        }
+      }
+      headshotDiv.style.display = 'none';
+    });
+
+    function showHeadshot(row) {
+      let name = row.rusher_player_name || row.receiver_player_name;
+      let url = row.rusher_headshot_url || row.receiver_headshot_url;
+      let playType = row.rusher_player_name && !row.receiver_player_name ? 'Run' :
+                     row.receiver_player_name && !row.rusher_player_name ? 'Pass' : 'Other';
+      let yards = row.total_yards;
+      let info = `<span>${playType} play, ${yards} yards</span>`;
+      if (!url) {
+        headshotDiv.innerHTML = `<span>${name}</span> <span>No headshot available</span> ${info}`;
+      } else {
+        headshotDiv.innerHTML = `<img src="${url}" alt="headshot"><span>${name}</span> ${info}`;
+      }
+      headshotDiv.style.display = 'flex';
+    }
+  </script>
+</body>
+</html>
